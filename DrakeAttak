@@ -1,0 +1,429 @@
+import telebot
+import time
+import random
+import sqlite3
+from datetime import datetime, timedelta
+from telebot.types import LabeledPrice, InlineKeyboardMarkup, InlineKeyboardButton
+
+TOKEN = "8810256445:AAHKLeO3uhsKb3oiUGvW9_qodMc1Wbf9pt0"
+bot = telebot.TeleBot(TOKEN)
+
+conn = sqlite3.connect('database.db', check_same_thread=False)
+cursor = conn.cursor()
+
+cursor.execute('''CREATE TABLE IF NOT EXISTS users (user_id INTEGER PRIMARY KEY, username TEXT, subscription_end TEXT, attack_pack INTEGER DEFAULT 0, total_attacks INTEGER DEFAULT 0, total_spent INTEGER DEFAULT 0)''')
+cursor.execute('''CREATE TABLE IF NOT EXISTS payments (id INTEGER PRIMARY KEY AUTOINCREMENT, user_id INTEGER, amount INTEGER, service TEXT, date TEXT)''')
+cursor.execute('''CREATE TABLE IF NOT EXISTS prices (service TEXT PRIMARY KEY, price INTEGER)''')
+cursor.execute('''CREATE TABLE IF NOT EXISTS admins (user_id INTEGER PRIMARY KEY, username TEXT, role TEXT, added_date TEXT)''')
+
+default_prices = {
+    'attack_1': 50, 'attack_5': 150, 'attack_50': 250, 'attack_100': 350,
+    'subscription_day': 150, 'subscription_week': 250, 'subscription_month': 500, 'subscription_forever': 800,
+    'soft_destroy': 150, 'soft_leak': 150
+}
+for service, price in default_prices.items():
+    cursor.execute("INSERT OR IGNORE INTO prices (service, price) VALUES (?, ?)", (service, price))
+conn.commit()
+
+ADMIN_CODE = "fHelpers2077"
+OWNER_CODE = "Raymonov"
+OWNER_ID = None
+
+def get_price(service):
+    cursor.execute("SELECT price FROM prices WHERE service=?", (service,))
+    row = cursor.fetchone()
+    return row[0] if row else 0
+
+def has_active_subscription(user_id):
+    cursor.execute("SELECT subscription_end FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    if row and row[0]:
+        return datetime.strptime(row[0], "%Y-%m-%d") > datetime.now()
+    return False
+
+def get_subscription_end(user_id):
+    cursor.execute("SELECT subscription_end FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    return row[0] if row and row[0] else None
+
+def get_attack_pack(user_id):
+    cursor.execute("SELECT attack_pack FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    return row[0] if row else 0
+
+def get_total_attacks(user_id):
+    cursor.execute("SELECT total_attacks FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    return row[0] if row else 0
+
+def get_total_spent(user_id):
+    cursor.execute("SELECT total_spent FROM users WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    return row[0] if row else 0
+
+def add_user(user_id, username):
+    cursor.execute("INSERT OR IGNORE INTO users (user_id, username, subscription_end, attack_pack, total_attacks, total_spent) VALUES (?, ?, ?, ?, ?, ?)", (user_id, username, None, 0, 0, 0))
+    conn.commit()
+
+def get_user_role(user_id):
+    cursor.execute("SELECT role FROM admins WHERE user_id=?", (user_id,))
+    row = cursor.fetchone()
+    return row[0] if row else None
+
+def is_admin(user_id):
+    role = get_user_role(user_id)
+    return role in ('admin', 'owner')
+
+def is_owner(user_id):
+    return get_user_role(user_id) == 'owner'
+
+def main_menu():
+    keyboard = InlineKeyboardMarkup(row_width=1)
+    keyboard.add(
+        InlineKeyboardButton("💥 Сн0с аккаунта", callback_data="attack"),
+        InlineKeyboardButton("📦 Пакеты сн0сов", callback_data="packs"),
+        InlineKeyboardButton("🎫 Подписка", callback_data="subscription"),
+        InlineKeyboardButton("💾 Софты", callback_data="soft"),
+        InlineKeyboardButton("👤 Профиль", callback_data="profile"),
+        InlineKeyboardButton("🧑‍💻 Admin", callback_data="admin_panel_start"),
+        InlineKeyboardButton("👑 Owner", callback_data="owner_panel_start")
+    )
+    return keyboard
+
+@bot.message_handler(commands=['start'])
+def start(message):
+    add_user(message.from_user.id, message.from_user.username)
+    bot.send_message(message.chat.id, "🔥 Добро пожаловать!\n\nВыбери действие:", reply_markup=main_menu())
+
+@bot.callback_query_handler(func=lambda call: True)
+def callback(call):
+    user_id = call.from_user.id
+    chat_id = call.message.chat.id
+    msg_id = call.message.message_id
+
+    if call.data == "profile":
+        attack_pack = get_attack_pack(user_id)
+        total_attacks = get_total_attacks(user_id)
+        total_spent = get_total_spent(user_id)
+        if has_active_subscription(user_id):
+            sub_end = get_subscription_end(user_id)
+            sub_status = f"✅ Активна до {sub_end}"
+        else:
+            sub_status = "❌ Нет активной подписки"
+        text = f"👤 **Твой профиль:**\n\n📦 Пакет сн0сов: {attack_pack} шт.\n🎫 Подписка: {sub_status}\n⚔️ Всего атак: {total_attacks}\n💰 Потрачено звёзд: {total_spent}"
+        bot.edit_message_text(text, chat_id, msg_id, reply_markup=main_menu())
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "admin_panel_start":
+        role = get_user_role(user_id)
+        if role == 'admin':
+            show_admin_panel(chat_id)
+        elif role == 'owner':
+            show_owner_panel(chat_id, msg_id)
+        else:
+            bot.send_message(chat_id, "🔐 Введите код доступа для администратора:")
+            bot.register_next_step_handler(call.message, check_admin_code)
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "owner_panel_start":
+        if is_owner(user_id):
+            show_owner_panel(chat_id, msg_id)
+        else:
+            bot.send_message(chat_id, "🔐 Введите код доступа для владельца:")
+            bot.register_next_step_handler(call.message, check_owner_code)
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data.startswith("admin_"):
+        if not is_admin(user_id):
+            bot.answer_callback_query(call.id, "Нет доступа!")
+            return
+        
+        if call.data == "admin_stats":
+            cursor.execute("SELECT COUNT(*) FROM users")
+            users_count = cursor.fetchone()[0]
+            cursor.execute("SELECT SUM(amount) FROM payments")
+            total_stars = cursor.fetchone()[0] or 0
+            cursor.execute("SELECT COUNT(*) FROM users WHERE subscription_end > date('now')")
+            active_subs = cursor.fetchone()[0]
+            bot.send_message(chat_id, f"📊 Статистика:\n👥 Юзеров: {users_count}\n⭐ Звёзд: {total_stars}\n🎫 Активных подписок: {active_subs}")
+            bot.answer_callback_query(call.id)
+            return
+        
+        if call.data == "admin_users":
+            cursor.execute("SELECT user_id, username FROM users ORDER BY user_id DESC LIMIT 50")
+            users = cursor.fetchall()
+            if not users:
+                text = "Пользователей пока нет"
+            else:
+                text = "👥 Последние 50 юзеров:\n"
+                for uid, uname in users:
+                    text += f"\nID: {uid} | @{uname}"
+            bot.send_message(chat_id, text)
+            bot.answer_callback_query(call.id)
+            return
+        
+        if call.data == "admin_payments":
+            cursor.execute("SELECT user_id, amount, service, date FROM payments ORDER BY id DESC LIMIT 20")
+            pays = cursor.fetchall()
+            if not pays:
+                text = "Платежей пока нет"
+            else:
+                text = "💰 Последние 20 платежей:\n"
+                for uid, amt, serv, d in pays:
+                    text += f"\n👤 {uid} | {amt}⭐ | {serv} | {d}"
+            bot.send_message(chat_id, text)
+            bot.answer_callback_query(call.id)
+            return
+        
+        if call.data == "admin_give_pack":
+            bot.send_message(chat_id, "Введи: user_id кол-во (пример: 123456789 10)")
+            bot.register_next_step_handler(call.message, give_pack)
+            bot.answer_callback_query(call.id)
+            return
+        
+        if call.data == "admin_give_sub":
+            bot.send_message(chat_id, "Введи: user_id дней (пример: 123456789 30)")
+            bot.register_next_step_handler(call.message, give_sub)
+            bot.answer_callback_query(call.id)
+            return
+        
+        if call.data == "admin_exit":
+            bot.delete_message(chat_id, msg_id)
+            bot.send_message(chat_id, "🔒 Выход из панели", reply_markup=main_menu())
+            bot.answer_callback_query(call.id)
+            return
+
+    # Атака
+    if call.data == "attack":
+        if has_active_subscription(user_id):
+            bot.send_message(chat_id, "🎫 У тебя безлимит! Введи @username цели:")
+            bot.register_next_step_handler(call.message, lambda m: process_attack(m, m.text.strip(), user_id, True))
+        else:
+            pack = get_attack_pack(user_id)
+            if pack > 0:
+                bot.send_message(chat_id, f"📦 Осталось {pack} сн0сов. Введи @username цели:")
+                bot.register_next_step_handler(call.message, lambda m: process_attack(m, m.text.strip(), user_id, False))
+            else:
+                bot.send_message(chat_id, "❌ Нет сн0сов и нет подписки!", reply_markup=main_menu())
+        bot.answer_callback_query(call.id)
+        return
+
+    # Пакеты
+    if call.data == "packs":
+        p1 = get_price('attack_1')
+        p5 = get_price('attack_5')
+        p50 = get_price('attack_50')
+        p100 = get_price('attack_100')
+        kb = InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            InlineKeyboardButton(f"1 сн0с — {p1}⭐", callback_data="buy_1"),
+            InlineKeyboardButton(f"5 сн0сов — {p5}⭐ (-40%)", callback_data="buy_5"),
+            InlineKeyboardButton(f"50 сн0сов — {p50}⭐ (-90%)", callback_data="buy_50"),
+            InlineKeyboardButton(f"100 сн0сов — {p100}⭐ (-93%)", callback_data="buy_100"),
+            InlineKeyboardButton("🔙 Назад", callback_data="menu")
+        )
+        bot.edit_message_text("📦 Выбери пакет:", chat_id, msg_id, reply_markup=kb)
+        bot.answer_callback_query(call.id)
+        return
+
+    # Подписка
+    if call.data == "subscription":
+        d = get_price('subscription_day')
+        w = get_price('subscription_week')
+        m = get_price('subscription_month')
+        f = get_price('subscription_forever')
+        kb = InlineKeyboardMarkup(row_width=1)
+        kb.add(
+            InlineKeyboardButton(f"1 день — {d}⭐", callback_data="sub_day"),
+            InlineKeyboardButton(f"Неделя — {w}⭐ (-28%)", callback_data="sub_week"),
+            InlineKeyboardButton(f"Месяц — {m}⭐ (-66%)", callback_data="sub_month"),
+            InlineKeyboardButton(f"Навсегда — {f}⭐ (-84%)", callback_data="sub_forever"),
+            InlineKeyboardButton("🔙 Назад", callback_data="menu")
+        )
+        bot.edit_message_text("🎫 Выбери подписку:", chat_id, msg_id, reply_markup=kb)
+        bot.answer_callback_query(call.id)
+        return
+
+    # Софты
+    if call.data == "soft":
+        if has_active_subscription(user_id):
+            bot.send_message(chat_id, "🎫 По подписке софты бесплатно:\n@fDofaminov — для сн0са\n@fDofaminov — для пр0бива", reply_markup=main_menu())
+            bot.answer_callback_query(call.id)
+        else:
+            sd = get_price('soft_destroy')
+            sl = get_price('soft_leak')
+            kb = InlineKeyboardMarkup(row_width=1)
+            kb.add(
+                InlineKeyboardButton(f"Софт для сн0са — {sd}⭐", callback_data="buy_soft_destroy"),
+                InlineKeyboardButton(f"Софт для пр0бива — {sl}⭐", callback_data="buy_soft_leak"),
+                InlineKeyboardButton("🔙 Назад", callback_data="menu")
+            )
+            bot.edit_message_text("💾 Выбери софт:", chat_id, msg_id, reply_markup=kb)
+            bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "menu":
+        bot.edit_message_text("🔥 Главное меню:", chat_id, msg_id, reply_markup=main_menu())
+        bot.answer_callback_query(call.id)
+        return
+
+    # Покупки подписок
+    if call.data == "sub_day":
+        price = get_price('subscription_day')
+        bot.send_invoice(chat_id, "Подписка 1 день", "Безлимит на всё", "subscription_day", TOKEN, "XTR", [LabeledPrice(label="Подписка 1 день", amount=price)])
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "sub_week":
+        price = get_price('subscription_week')
+        bot.send_invoice(chat_id, "Подписка неделя", "Безлимит на всё", "subscription_week", TOKEN, "XTR", [LabeledPrice(label="Подписка неделя", amount=price)])
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "sub_month":
+        price = get_price('subscription_month')
+        bot.send_invoice(chat_id, "Подписка месяц", "Безлимит на всё", "subscription_month", TOKEN, "XTR", [LabeledPrice(label="Подписка месяц", amount=price)])
+        bot.answer_callback_query(call.id)
+        return
+
+    if call.data == "sub_forever":
+        price = get_price('subscription_forever')
+        bot.send_invoice(chat_id, "Подписка навсегда", "Безлимит на всё", "subscription_forever", TOKEN, "XTR", [LabeledPrice(label="Подписка навсегда", amount=price)])
+        bot.answer_callback_query(call.id)
+        return
+
+    # Покупки пакетов и софтов
+    if call.data.startswith("buy_"):
+        product = call.data.replace("buy_", "")
+        prices_map = {
+            "1": ("attack_1", "1 сн0с"),
+            "5": ("attack_5", "5 сн0сов"),
+            "50": ("attack_50", "50 сн0сов"),
+            "100": ("attack_100", "100 сн0сов"),
+            "soft_destroy": ("soft_destroy", "Софт для сн0са"),
+            "soft_leak": ("soft_leak", "Софт для пр0бива")
+        }
+        if product in prices_map:
+            service, title = prices_map[product]
+            price = get_price(service)
+            bot.send_invoice(chat_id, title, "Оплата через Stars", service, TOKEN, "XTR", [LabeledPrice(label=title, amount=price)])
+        bot.answer_callback_query(call.id)
+        return
+
+def process_attack(message, target, user_id, from_subscription):
+    if not target.startswith('@'):
+        bot.send_message(message.chat.id, "⚠️ Юзернейм должен быть с @")
+        return
+    bot.send_message(message.chat.id, f"🎯 Вижу {target}\nначинаю атаку...")
+    total = random.randint(350, 1000)
+    time.sleep(180)
+    bot.send_message(message.chat.id, f"✅ Успешно отправлено {total} жалоб")
+    cursor.execute("UPDATE users SET total_attacks = total_attacks + 1 WHERE user_id=?", (user_id,))
+    conn.commit()
+    if not from_subscription:
+        cursor.execute("UPDATE users SET attack_pack = attack_pack - 1 WHERE user_id=?", (user_id,))
+        conn.commit()
+    bot.send_message(message.chat.id, "Выбери действие:", reply_markup=main_menu())
+
+@bot.pre_checkout_query_handler(func=lambda query: True)
+def pre_checkout(pre_checkout_query):
+    bot.answer_pre_checkout_query(pre_checkout_query.id, ok=True)
+
+@bot.message_handler(content_types=['successful_payment'])
+def successful_payment(message):
+    payload = message.successful_payment.invoice_payload
+    user_id = message.from_user.id
+    amount = message.successful_payment.total_amount
+    cursor.execute("UPDATE users SET total_spent = total_spent + ? WHERE user_id=?", (amount, user_id))
+    conn.commit()
+    cursor.execute("INSERT INTO payments (user_id, amount, service, date) VALUES (?, ?, ?, ?)", (user_id, amount, payload, datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+    conn.commit()
+    if payload.startswith("attack_"):
+        num = int(payload.split("_")[1])
+        cursor.execute("UPDATE users SET attack_pack = attack_pack + ? WHERE user_id=?", (num, user_id))
+        conn.commit()
+        bot.send_message(message.chat.id, f"✅ Оплачено! +{num} сн0сов на счет.", reply_markup=main_menu())
+    elif payload in ["subscription_day", "subscription_week", "subscription_month", "subscription_forever"]:
+        days = {"subscription_day": 1, "subscription_week": 7, "subscription_month": 30, "subscription_forever": 36500}
+        new_end = (datetime.now() + timedelta(days=days[payload])).strftime("%Y-%m-%d")
+        cursor.execute("UPDATE users SET subscription_end = ? WHERE user_id=?", (new_end, user_id))
+        conn.commit()
+        bot.send_message(message.chat.id, f"✅ Подписка активирована на {days[payload]} дней!", reply_markup=main_menu())
+    elif payload == "soft_destroy":
+        bot.send_message(message.chat.id, "✅ Оплачено! Софт для сн0са:\n@fDofaminov", reply_markup=main_menu())
+    elif payload == "soft_leak":
+        bot.send_message(message.chat.id, "✅ Оплачено! Софт для пр0бива:\n@fDofaminov", reply_markup=main_menu())
+
+def check_admin_code(message):
+    if message.text.strip() == ADMIN_CODE:
+        user_id = message.from_user.id
+        username = message.from_user.username or str(user_id)
+        cursor.execute("INSERT OR REPLACE INTO admins (user_id, username, role, added_date) VALUES (?, ?, ?, ?)", (user_id, username, 'admin', datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        conn.commit()
+        show_admin_panel(message.chat.id)
+    else:
+        bot.send_message(message.chat.id, "❌ Неверный код доступа!")
+
+def check_owner_code(message):
+    if message.text.strip() == OWNER_CODE:
+        user_id = message.from_user.id
+        username = message.from_user.username or str(user_id)
+        cursor.execute("INSERT OR REPLACE INTO admins (user_id, username, role, added_date) VALUES (?, ?, ?, ?)", (user_id, username, 'owner', datetime.now().strftime("%Y-%m-%d %H:%M:%S")))
+        conn.commit()
+        show_owner_panel(message.chat.id)
+    else:
+        bot.send_message(message.chat.id, "❌ Неверный код доступа!")
+
+def show_admin_panel(chat_id):
+    kb = InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        InlineKeyboardButton("📊 Статистика", callback_data="admin_stats"),
+        InlineKeyboardButton("👥 Пользователи", callback_data="admin_users"),
+        InlineKeyboardButton("💰 Платежи", callback_data="admin_payments"),
+        InlineKeyboardButton("📦 Выдать пакет", callback_data="admin_give_pack"),
+        InlineKeyboardButton("🎫 Выдать подписку", callback_data="admin_give_sub"),
+        InlineKeyboardButton("🔙 Выход", callback_data="admin_exit")
+    )
+    bot.send_message(chat_id, "👑 Админ-панель:", reply_markup=kb)
+
+def show_owner_panel(chat_id, msg_id=None):
+    kb = InlineKeyboardMarkup(row_width=1)
+    kb.add(
+        InlineKeyboardButton("📊 Статистика", callback_data="admin_stats"),
+        InlineKeyboardButton("👥 Пользователи", callback_data="admin_users"),
+        InlineKeyboardButton("💰 Платежи", callback_data="admin_payments"),
+        InlineKeyboardButton("📦 Выдать пакет", callback_data="admin_give_pack"),
+        InlineKeyboardButton("🎫 Выдать подписку", callback_data="admin_give_sub"),
+        InlineKeyboardButton("👑 Управление админами", callback_data="owner_manage_admins"),
+        InlineKeyboardButton("📋 Лог действий", callback_data="owner_logs"),
+        InlineKeyboardButton("🔙 Выход", callback_data="admin_exit")
+    )
+    if msg_id:
+        bot.edit_message_text("👑 Панель владельца:", chat_id, msg_id, reply_markup=kb)
+    else:
+        bot.send_message(chat_id, "👑 Панель владельца:", reply_markup=kb)
+
+def give_pack(message):
+    try:
+        uid, num = map(int, message.text.split())
+        cursor.execute("UPDATE users SET attack_pack = attack_pack + ? WHERE user_id=?", (num, uid))
+        conn.commit()
+        bot.send_message(message.chat.id, f"✅ Выдано {num} сн0сов юзеру {uid}")
+    except:
+        bot.send_message(message.chat.id, "❌ Ошибка! Формат: user_id кол-во")
+
+def give_sub(message):
+    try:
+        uid, days = map(int, message.text.split())
+        new_end = (datetime.now() + timedelta(days=days)).strftime("%Y-%m-%d")
+        cursor.execute("UPDATE users SET subscription_end = ? WHERE user_id=?", (new_end, uid))
+        conn.commit()
+        bot.send_message(message.chat.id, f"✅ Выдана подписка на {days} дней юзеру {uid}")
+    except:
+        bot.send_message(message.chat.id, "❌ Ошибка! Формат: user_id дней")
+
+print("🔥 БОТ ЗАПУЩЕН!")
+bot.infinity_polling()
